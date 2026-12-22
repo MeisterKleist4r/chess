@@ -154,7 +154,7 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr) 360px;
       gap: 20px;
-      max-width: 1200px;
+      max-width: 1040px;
       width: 100%;
       margin: 0 auto;
       padding: 20px;
@@ -499,6 +499,16 @@
       gap: 8px;
     }
 
+    /* Win/loss/draw record */
+    .record-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    .record-table th, .record-table td { padding: 4px 6px; text-align: right; border-bottom: 1px solid var(--border); }
+    .record-table th:first-child, .record-table td:first-child { text-align: left; }
+    .record-table th { color: var(--text-muted); font-weight: 600; }
+    .record-table tfoot td { font-weight: 700; border-bottom: 0; }
+    .record-note:empty { display: none; }
+    .board-column > .card { width: 100%; max-width: 620px; }
+    .record-note { font-size: 0.72rem; color: var(--text-muted); margin: 6px 0; }
+
     /* Engine Telemetry */
     .engine-stats {
       display: grid;
@@ -542,7 +552,7 @@
 
     /* Move History */
     .moves-list {
-      max-height: 220px;
+      height: 180px;
       overflow-y: auto;
       border: 1px solid var(--border);
       border-radius: 7px;
@@ -718,6 +728,16 @@
         </div>
         <div class="turn-dot active" id="bottomTurnDot"></div>
       </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Move History (SAN)</span>
+          <span id="moveCountLabel">0 plies</span>
+        </div>
+        <div class="moves-list" id="movesList">
+          <table class="moves-table" id="movesTable"></table>
+        </div>
+      </div>
     </section>
 
     <!-- Right: Control & Analysis Panel -->
@@ -767,6 +787,15 @@
 
       <div class="card">
         <div class="card-title">
+          <span>Your Record vs AI</span>
+        </div>
+        <table class="record-table" id="recordTable"></table>
+        <div class="record-note" id="recordNote"></div>
+        <button id="resetRecordBtn">Reset record</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
           <span>UCI Analysis</span>
           <span id="uciState" style="color:var(--success);font-size:0.7rem;">● READY</span>
         </div>
@@ -785,16 +814,6 @@
           </div>
         </div>
         <div class="pv-line" id="pvLine">Waiting for engine analysis…</div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">
-          <span>Move History (SAN)</span>
-          <span id="moveCountLabel">0 plies</span>
-        </div>
-        <div class="moves-list" id="movesList">
-          <table class="moves-table" id="movesTable"></table>
-        </div>
       </div>
     </aside>
   </main>
@@ -1616,6 +1635,73 @@
         7: { label: "Depth 5",  badge: "~2200 ELO (Master)",  depth: 5, skill: 20 }
       };
 
+      /* Win/loss/draw record */
+      const RECORD_KEY = "obsidianChessRecord";
+      let gameMode = null;      // mode the moves of this game were played in
+      let mixedModes = false;   // true if the mode changed between moves
+      let weakestLevel = null;  // weakest engine level that made a move
+      let counted = null;       // result already added for this game
+      let memoryRecord = {};    // fallback if the browser blocks storage
+      let searches = [];        // one entry per "go" still awaiting its bestmove
+
+      function loadRecord() {
+        try {
+          return JSON.parse(localStorage.getItem(RECORD_KEY)) || {};
+        } catch (e) {
+          return memoryRecord;
+        }
+      }
+
+      function saveRecord(rec) {
+        memoryRecord = rec;
+        try {
+          localStorage.setItem(RECORD_KEY, JSON.stringify(rec));
+          document.getElementById("recordNote").textContent = "";
+        } catch (e) {
+          document.getElementById("recordNote").textContent = "This browser blocks storage, so the record will not survive a reload.";
+        }
+      }
+
+      function renderRecord() {
+        const rec = loadRecord();
+        const total = [0, 0, 0];
+        let rows = "";
+        for (const level of Object.keys(LEVEL_CONFIG)) {
+          const r = rec[level] || [0, 0, 0];
+          r.forEach((n, i) => total[i] += n);
+          rows += `<tr><td>${LEVEL_CONFIG[level].badge}</td><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`;
+        }
+        document.getElementById("recordTable").innerHTML =
+          `<thead><tr><th>Strength</th><th>Won</th><th>Lost</th><th>Drawn</th></tr></thead><tbody>${rows}</tbody>` +
+          `<tfoot><tr><td>Total</td><td>${total[0]}</td><td>${total[1]}</td><td>${total[2]}</td></tr></tfoot>`;
+      }
+
+      function recordResult() {
+        const mode = modeSelect.value;
+        if (counted || mixedModes || (gameMode && gameMode !== mode)) return;
+        if (mode !== "human-w" && mode !== "human-b") return;
+        const won = mode === "human-w" ? "1-0" : "0-1";
+        const outcome = gameResult === "1/2-1/2" ? 2 : gameResult === won ? 0 : 1;
+        const level = weakestLevel || parseInt(depthSlider.value, 10);
+        const rec = loadRecord();
+        rec[level] = rec[level] || [0, 0, 0];
+        rec[level][outcome]++;
+        counted = { level, outcome };
+        saveRecord(rec);
+        renderRecord();
+      }
+
+      // Undoing a finished game takes its result back out
+      function uncountResult() {
+        if (!counted) return;
+        const rec = loadRecord();
+        const r = rec[counted.level];
+        if (r && r[counted.outcome] > 0) r[counted.outcome]--;
+        counted = null;
+        saveRecord(rec);
+        renderRecord();
+      }
+
       function showToast(msg) {
         toastEl.textContent = msg;
         toastEl.classList.add("show");
@@ -1636,6 +1722,7 @@
           uciState.textContent = "● READY";
           uciState.style.color = "var(--success)";
         } else if (tokens[0] === "info") {
+          if (!engineThinking || searches.length !== 1) return;
           const dIdx = tokens.indexOf("depth");
           const nIdx = tokens.indexOf("nodes");
           const sIdx = tokens.indexOf("score");
@@ -1667,6 +1754,8 @@
             }
           }
         } else if (tokens[0] === "bestmove") {
+          const search = searches.shift();
+          if (!engineThinking || searches.length > 0 || !search || search.fen !== state.toFen()) return;
           engineThinking = false;
           thinkingBadge.style.display = "none";
           uciState.textContent = "● READY";
@@ -1674,10 +1763,11 @@
           const best = tokens[1];
           if (!best || best === "(none)") return;
 
-          if (engineGoal === "hint") {
+          if (search.goal === "hint") {
             lastHintUci = best;
             drawHintArrow(best);
-          } else if (engineGoal === "move" && !gameOver && isEngineTurn()) {
+          } else if (search.goal === "move" && !gameOver && isEngineTurn()) {
+            weakestLevel = Math.min(weakestLevel || search.level, search.level);
             const from = sqToIdx(best.slice(0, 2));
             const to = sqToIdx(best.slice(2, 4));
             const promo = best.length > 4 ? best[4] : undefined;
@@ -1713,6 +1803,7 @@
         thinkingBadge.style.display = "inline";
         uciState.textContent = "● SEARCHING";
         uciState.style.color = "var(--accent)";
+        searches.push({ goal, level: parseInt(depthSlider.value, 10), fen: state.toFen() });
         const cfg = LEVEL_CONFIG[parseInt(depthSlider.value, 10)] || LEVEL_CONFIG[5];
         engineWorker.postMessage(`setoption name Skill value ${goal === "hint" ? 20 : cfg.skill}`);
         const movesStr = moveHistory.map(m => m.uci).join(" ");
@@ -1727,6 +1818,8 @@
           engineWorker.postMessage("stop");
           engineThinking = false;
           thinkingBadge.style.display = "none";
+          uciState.textContent = "● READY";
+          uciState.style.color = "var(--success)";
         }
       }
 
@@ -1782,8 +1875,11 @@
         const uci = state.moveToUci(move);
         const undo = state.makeMove(move);
 
+        if (gameMode && gameMode !== modeSelect.value) mixedModes = true;
+        gameMode = modeSelect.value;
+
         moveHistory.push({ undo, san, uci, from, to, captured: move.capture || null });
-        fenHistory.push(state.toFen(false));
+        fenHistory.push(positionKey());
         selectedSq = null;
         legalForSelected = [];
         lastHintUci = null;
@@ -1791,6 +1887,7 @@
 
         const oppInCheck = state.inCheck();
         checkGameOver();
+        if (gameOver) recordResult();
 
         if (gameOver) playSound("gameover");
         else if (oppInCheck) playSound("check");
@@ -1822,6 +1919,12 @@
         promoModal.classList.add("open");
       }
 
+      function positionKey() {
+        const fen = state.toFen(false);
+        if (state.ep === -1 || state.generateLegalMoves().some(m => m.isEp)) return fen;
+        return fen.replace(/\S+$/, "-");
+      }
+
       function checkGameOver() {
         const legal = state.generateLegalMoves();
         const inCheck = state.inCheck();
@@ -1848,7 +1951,7 @@
           gameOverReason = "Draw by insufficient material";
           return;
         }
-        const curPos = state.toFen(false);
+        const curPos = positionKey();
         const reps = fenHistory.filter(f => f === curPos).length;
         if (reps >= 3) {
           gameOver = true;
@@ -1949,7 +2052,6 @@
       }
 
       function renderCaptured(topColor, bottomColor) {
-        const startCount = { p: 8, n: 2, b: 2, r: 2, q: 1 };
         const curW = { p: 0, n: 0, b: 0, r: 0, q: 0 };
         const curB = { p: 0, n: 0, b: 0, r: 0, q: 0 };
         for (const p of state.board) {
@@ -1964,8 +2066,10 @@
           const val = PIECE_VALUES[t] / 100;
           matW += curW[t] * val;
           matB += curB[t] * val;
-          for (let i = 0; i < startCount[t] - curB[t]; i++) capByW.push("b" + t);
-          for (let i = 0; i < startCount[t] - curW[t]; i++) capByB.push("w" + t);
+          for (const m of moveHistory) {
+            if (m.captured === "b" + t) capByW.push(m.captured);
+            if (m.captured === "w" + t) capByB.push(m.captured);
+          }
         }
         const fillRow = (el, list, diff) => {
           el.innerHTML = list.map(p => `<span class="captured-piece">${PIECE_SVGS[p]}</span>`).join("") +
@@ -2066,6 +2170,12 @@
         dragging.ghost.style.top = e.clientY + "px";
       });
 
+      window.addEventListener("pointercancel", () => {
+        if (!dragging) return;
+        dragging.ghost.remove();
+        dragging = null;
+      });
+
       window.addEventListener("pointerup", (e) => {
         if (!dragging) return;
         const { from, ghost } = dragging;
@@ -2090,6 +2200,10 @@
         gameOver = false;
         gameResult = null;
         gameOverReason = "";
+        gameMode = null;
+        mixedModes = false;
+        weakestLevel = null;
+        counted = null;
         lastHintUci = null;
         hintSvg.innerHTML = "";
         statDepth.textContent = "—";
@@ -2107,8 +2221,9 @@
       document.getElementById("undoBtn").onclick = () => {
         if (moveHistory.length === 0) return;
         stopEngine();
+        uncountResult();
         const steps = modeSelect.value === "human-w" || modeSelect.value === "human-b"
-          ? Math.min(2, moveHistory.length)
+          ? (isEngineTurn() ? 1 : Math.min(2, moveHistory.length))
           : 1;
         for (let i = 0; i < steps; i++) {
           const last = moveHistory.pop();
@@ -2123,6 +2238,7 @@
         lastHintUci = null;
         hintSvg.innerHTML = "";
         render();
+        scheduleEngineIfNeeded();
       };
 
       document.getElementById("flipBtn").onclick = () => {
@@ -2133,7 +2249,7 @@
       document.getElementById("hintBtn").onclick = (e) => {
         showHint = !showHint;
         e.currentTarget.classList.toggle("active", showHint);
-        if (showHint && !gameOver) {
+        if (showHint && !gameOver && !isEngineTurn()) {
           requestEngine("hint");
         } else {
           lastHintUci = null;
@@ -2145,8 +2261,11 @@
         if (gameOver) return;
         stopEngine();
         gameOver = true;
-        gameResult = state.turn === "w" ? "0-1" : "1-0";
-        gameOverReason = `${state.turn === "w" ? "White" : "Black"} resigned`;
+        const mode = modeSelect.value;
+        const loser = mode === "human-w" ? "w" : mode === "human-b" ? "b" : state.turn;
+        gameResult = loser === "w" ? "0-1" : "1-0";
+        gameOverReason = `${loser === "w" ? "White" : "Black"} resigned`;
+        recordResult();
         playSound("gameover");
         render();
       };
@@ -2202,7 +2321,26 @@
       document.getElementById("closeInfoBtn").onclick = () => infoModal.classList.remove("open");
       infoModal.onclick = (e) => { if (e.target === infoModal) infoModal.classList.remove("open"); };
 
+      const resetRecordBtn = document.getElementById("resetRecordBtn");
+      resetRecordBtn.onclick = () => {
+        if (resetRecordBtn.dataset.armed) {
+          counted = null;
+          saveRecord({});
+          renderRecord();
+          delete resetRecordBtn.dataset.armed;
+          resetRecordBtn.textContent = "Reset record";
+        } else {
+          resetRecordBtn.dataset.armed = "1";
+          resetRecordBtn.textContent = "Click again to erase";
+          setTimeout(() => {
+            delete resetRecordBtn.dataset.armed;
+            resetRecordBtn.textContent = "Reset record";
+          }, 3000);
+        }
+      };
+
       // Boot
+      renderRecord();
       fenHistory.push(state.toFen(false));
       render();
     })();
